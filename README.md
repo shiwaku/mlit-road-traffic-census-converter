@@ -1,226 +1,160 @@
 # mlit-road-traffic-census-converter
 
-国土交通省「全国道路・街路交通情勢調査（道路交通センサス）一般交通量調査」の
-GISデータを整形・クレンジングするコンバーター。
+国土交通省「全国道路・街路交通情勢調査（道路交通センサス）一般交通量調査」の GIS データを、地図配信・分析に使える形式へ変換するツール。
 
-**方式A（可視化ツールのGeoJSON直ダウンロード方式）** を採用し、
-可視化ツールから取得したGeoJSONに箇所別基本表CSVを紐づけて、
-地図配信・分析向けのデータ（GeoJSON / FlatGeobuf / GeoParquet / PMTiles）を生成する。
+可視化ツールから取得した道路の GeoJSON に箇所別基本表 CSV の属性を結合し、GeoParquet / PMTiles / FlatGeobuf / GeoJSON を出力する。あわせて、時間帯別交通量表を Web 地図のグラフ用 JSON に変換する。
 
-対象年度: **H27（平成27年度）** / **R03（令和3年度）** / **R07（令和7年度・将来）**。
-年度差分は `configs/{year}.yaml` に外出しし、共通エンジンで処理する。
+- 対象年度: 令和3年度（R03）、平成27年度（H27）。令和7年度（R07）は公開待ちで、設定のひな形だけ用意している。
+- 年度ごとの違いは `configs/{year}.yaml` に書き、処理は年度に依存しない共通エンジンで行う。
 
-> 設計の詳細は [DESIGN.md](DESIGN.md)、既存データの完全性検証は [VERIFICATION.md](VERIFICATION.md) を参照。
-> 生成した PMTiles を可視化する Web ビューワは [`viewer/`](viewer/README.md)（Vite + TypeScript + MapLibre GL JS）。
+## データの中身
 
----
+1つの地物が道路の1区間（交通調査基本区間）で、その区間の調査結果が属性として付いている。主な属性は次のとおり（R03 は約160列、H27 は約120列）。
 
-## セットアップ
+- 道路の情報: 路線名、道路種別、管理区分、幅員構成など
+- 交通量: 24時間交通量、昼間12時間交通量、大型車混入率、混雑度
+- 旅行速度: 混雑時・昼間非混雑時の旅行速度（上り・下り）
+
+元データの用語:
+
+| 用語 | 意味 |
+|---|---|
+| 可視化ツール | 国交省が公開している Web 地図。道路の線形を GeoJSON で配信しており、本ツールはこれを形状データとして使う |
+| 箇所別基本表 | 道路区間ごとの調査結果をまとめた CSV（都道府県別）。属性の出どころ |
+| 時間帯別交通量表 | 観測区間ごとの1時間単位の交通量 CSV（都道府県別）。ビューワのグラフに使う |
+| 交通調査基本区間番号 | 道路区間を表す11桁の番号。GeoJSON では `census` という名前で入っており、両者を結ぶキーになる |
+
+## ドキュメント
+
+| ファイル | 書くこと |
+|---|---|
+| README.md（本書） | 何ができるか、成果物の入手方法、実行方法、ライセンス |
+| [DESIGN.md](DESIGN.md) | 設計判断とその理由（方式の選択、年度差分、ディレクトリ構成、時間帯別交通量の結合、配布物の設計） |
+| [VERIFICATION.md](VERIFICATION.md) | 検証の記録（取得漏れ、結合率、配布物の動作確認） |
+| [viewer/README.md](viewer/README.md) | Web ビューワの開発・ビルド・デプロイ |
+| [configs/qgis_styles/README.md](configs/qgis_styles/README.md) | QGIS スタイルの使い方・再生成手順・実装上の注意 |
+| [scripts/README.md](scripts/README.md) | 個別ダウンロードとリリース資産作成のスクリプト |
+
+## 成果物を使う
+
+変換を自分で実行しなくても、成果物は次の方法で使える。
+
+### Web で見る
+
+ビューワ: <https://shiwaku.github.io/mlit-road-traffic-census-converter/>
+
+年度（R03 / H27）と次の5種類の主題図を切り替えられる。道路をクリックすると、属性と時間帯別交通量のグラフが出る。
+
+1. 24時間交通量（色＝道路種別、線の太さ＝交通量）
+2. 混雑度
+3. 大型車混入率
+4. 混雑時旅行速度
+5. 昼間非混雑時旅行速度
+
+QGIS 用のスタイルも同じ5種類で、色分けをそろえている。
+
+### ダウンロードする（GitHub Releases）
+
+[Releases](../../releases) の `data-v1` から取得できる。ファイル名の `<年>` は R03 が `2021`、H27 が `2015`。
+
+| ファイル | 内容 | サイズ（R03 / H27） |
+|---|---|---|
+| `traffic_census_<年>_qgis.zip` | QGIS 一式（GeoParquet 同梱） | 81MB / 99MB |
+| `traffic_census_<年>_converted.parquet` | GeoParquet | 95MB / 111MB |
+| `traffic_census_<年>_converted.pmtiles` | PMTiles | 655MB / 521MB |
+| `traffic_census_<年>_jikantai.tar.gz` | 時間帯別交通量 JSON（都道府県別） | 展開後 各約20MB |
+| `traffic_census_<年>_converted.qml` | QGIS のサイドカースタイル | — |
+| `SHA256SUMS.txt` | 上記のチェックサム | — |
+
+GeoJSON は大きすぎる（1.4GB / 4.0GB）ため配布していない。
+
+```bash
+gh release download data-v1                                             # 全部
+gh release download data-v1 -p 'traffic_census_2021_qgis.zip'           # QGIS 一式だけ
+sha256sum -c SHA256SUMS.txt --ignore-missing                            # 整合性の確認
+```
+
+> [!NOTE]
+> GitHub のリリースアセットは CORS ヘッダを返さないため、PMTiles の URL をブラウザから直接読むことはできない。Web 地図で使う場合は CORS に対応したホスト（Cloudflare R2、S3 など）に置き直す。
+
+### QGIS で開く
+
+`traffic_census_<年>_qgis.zip` を任意の場所に解凍し、中の `.qgz` を開く。5種類の主題図と背景地図（地理院淡色地図）が、スタイル適用済みの状態で表示される。
+
+QGIS で GeoParquet を読むには GDAL の Parquet ドライバが必要（「ヘルプ → QGIS について」で確認できる）。スタイルを手動で当てる方法や同梱物の詳細は [configs/qgis_styles/README.md](configs/qgis_styles/README.md) を参照。
+
+## 自分で変換する
+
+### セットアップ
 
 ```bash
 pip install -r requirements.txt
-# 出力変換に GDAL(ogr2ogr) が必要。PMTiles出力には tippecanoe が必要。
 ```
 
-## 使い方
+FlatGeobuf の出力には GDAL（`ogr2ogr`）、PMTiles の出力には tippecanoe が必要。
+
+### 実行
 
 ```bash
-# 全ステップ実行
-python run.py --year r03 --step all
-
-# 個別ステップ
-python run.py --year r03 --step download
-python run.py --year r03 --step merge,normalize,mergecsv,transform,join
-python run.py --year r03 --step export --formats fgb,parquet,pmtiles
-python run.py --year r03 --step verify
-
-# H27 も同じインターフェース
-python run.py --year h27 --step all
+python run.py --year r03 --step all                            # 全ステップ（出力形式は既定で fgb,parquet）
+python run.py --year r03 --step all --formats parquet,pmtiles  # 出力形式を指定
+python run.py --year r03 --step export --formats pmtiles       # 一部のステップだけ
+python run.py --year h27 --step all                            # H27 も同じ
 ```
 
-成果物は `data/{year}/output/` に出力される（`data/` は .gitignore 対象）。
+`--formats` の既定は `fgb,parquet` で、PMTiles は指定したときだけ作る。作業ファイルと成果物は `data/{year}/` に置かれる（`data/` は Git 管理外）。
 
-### 個別ダウンロードスクリプト（`scripts/`）
+### ステップ
 
-`--step download` は3種（GeoJSONタイル・箇所別基本表・時間帯別交通量表）をまとめて取得するが、
-種別ごとに取り直したい場合は `scripts/` の単体スクリプトを使う（ロジックは `download.py` に一本化した薄いラッパー）。
+`--step` にはカンマ区切りで次を指定できる。`all` は全ステップを上から順に実行する。
 
-```bash
-python scripts/download_geojson_tiles.py --year r03   # → data/r03/geojson_tiles/
-python scripts/download_kasho_csv.py     --year r03   # → data/r03/csv/kasho/
-python scripts/download_jikantai_csv.py  --year r03   # → data/r03/csv/jikantai/
-# --force で既存ファイルも再取得
-```
+| ステップ | 処理 |
+|---|---|
+| `download` | GeoJSON タイル、箇所別基本表 CSV、時間帯別交通量表 CSV を取得 |
+| `merge` | 分割された GeoJSON を1ファイルに結合 |
+| `normalize` | ジオメトリを MultiLineString に統一 |
+| `mergecsv` | 都道府県別の箇所別基本表 CSV を結合 |
+| `transform` | コード値をラベルに変換し、型をそろえる |
+| `join` | GeoJSON の `census` と CSV の `交通調査基本区間番号` で属性を結合 |
+| `export` | GeoParquet / PMTiles / FlatGeobuf に変換 |
+| `jikantai` | 時間帯別交通量表を都道府県別 JSON に変換 |
+| `verify` | 結合率と取得タイルを点検（オフライン） |
 
-## パイプライン
+種類ごとに取り直したいときは [scripts/](scripts/README.md) の個別ダウンロードスクリプトを使う。
 
-| ステップ | モジュール | 処理 | 年度依存(config) |
-|---|---|---|---|
-| download | `download.py` | GeoJSONタイル + 箇所別基本表CSV + 時間帯別交通量表CSV を取得 | URL / タイル / 道路種別 / 県コード |
-| merge | `merge_geojson.py` | 分割GeoJSONを1ファイルに結合 | — |
-| normalize | `normalize_geometry.py` | LineString→MultiLineString統一 | — |
-| mergecsv | `merge_csv.py` | 箇所別基本表CSV（`csv/kasho/`）を結合（文字コード自動判定・空行除去・キー0埋め） | key_zfill |
-| transform | `transform_csv.py` | コード→ラベル変換 + 型キャスト | mappings / schema |
-| join | `join.py` | `census` ⇔ `交通調査基本区間番号` で属性結合 | key列 / geojson_key_property |
-| export | `export.py` | fgb / parquet / pmtiles 変換 | crs / output_basename |
-| verify | `verify.py` | 紐づけ率・孤児タイル点検（オフライン） | — |
+### 出力
 
-## 成果物
+`data/{year}/output/` に次のファイルができる。
 
-各年度のパイプライン実行で `data/{year}/output/` に以下を生成する（`data/` は .gitignore 対象＝GitHubには非公開）。
-
-| 年度 | 形式 | ファイル名 | サイズ | 用途 |
-|---|---|---|---|---|
-| R03 | GeoJSON | `traffic_census_2021_converted.geojson` | 1.4GB | 汎用・中間 |
-| R03 | GeoParquet | `traffic_census_2021_converted.parquet` | 95MB | QGIS・分析 |
-| R03 | PMTiles | `traffic_census_2021_converted.pmtiles` | 655MB | MapLibre配信 |
-| H27 | GeoJSON | `traffic_census_2015_converted.geojson` | 4.0GB | 汎用・中間 |
-| H27 | GeoParquet | `traffic_census_2015_converted.parquet` | 111MB | QGIS・分析 |
-| H27 | PMTiles | `traffic_census_2015_converted.pmtiles` | 521MB | MapLibre配信 |
-| R03 | JSON | `jikantai/{01..47}.json` + `index.json` | 計20MB | 時間帯別交通量グラフ用 |
-| H27 | JSON | `jikantai/{01..47}.json` + `index.json` | 計20MB | 時間帯別交通量グラフ用 |
-
-- 空間データはいずれも箇所別基本表を紐づけ済み（結合率 **100%**）。ファイル名の接尾辞は `output_suffix`（既定 `converted`）。
-- **PMTiles** は `tippecanoe -Z4 -z14 -pk -pf`（`--no-tile-size-limit` / `--no-feature-limit`）で生成し、
-  **featureを間引かず全保持**する（`--drop-densest-as-needed` は使わない）。
-- **時間帯別交通量JSON** は `--step jikantai` の生成物（詳細は [DESIGN.md](DESIGN.md) §8）。
-- 検証記録は [VERIFICATION.md](VERIFICATION.md)。R03は全件監査で実DL漏れ3件を回収済み。
-
-### ダウンロード（GitHub Releases）
-
-パイプラインを実行せずに成果物だけ使いたい場合は
-**[Releases](../../releases)** から取得できる（GeoParquet / PMTiles / 時間帯別JSON ＋ QGIS同梱物。
-GeoJSONは巨大なため配布対象外）。
-
-```bash
-gh release download data-v1                                              # 全部
-gh release download data-v1 -p 'traffic_census_2021_qgis.zip'            # QGIS一式（GeoParquet同梱）
-gh release download data-v1 -p 'traffic_census_2021_converted.parquet'   # GeoParquet単体
-sha256sum -c SHA256SUMS.txt                                              # 整合性検証
-```
-
-**QGISで見たいだけなら `traffic_census_<年度>_qgis.zip` の1ファイルで足りる。**
-GeoParquet 本体を同梱しているので、解凍して `.qgz` をダブルクリックすれば
-5主題図＋背景地図がスタイル適用済みで開く（他のアセットは不要）。
-
-> **注意**: GitHubのリリースアセットは HTTP Range に対応する一方 **CORSヘッダを返さない**ため、
-> PMTiles のURLをブラウザから直接ソース指定するとCORSで遮断される。Web地図で配信する場合は
-> CORS対応のホスト（S3 / Cloudflare R2 / 一般のWebサーバ等）に置き直すこと。
-
-### QGIS 主題図スタイル（QML / QLR / QGZ）
-
-GeoParquet を QGIS で主題図表示するためのスタイルを [`configs/qgis_styles/`](configs/qgis_styles/) に用意。
-[road-traffic-census-map-2021](https://github.com/shiwaku/road-traffic-census-map-2021) ビューワの
-**5種類**（24時間交通量 / 混雑度 / 大型車混入率 / 混雑時旅行速度 / 昼間非混雑時旅行速度）に色分けを合わせており、
-**R03（`traffic_census_2021_*`）・H27（`traffic_census_2015_*`）両年度分**を用意（QML 計10ファイル）。
-
-手動で「スタイルを読み込む」をしなくて済むよう、[`configs/qgis_styles/bundle/`](configs/qgis_styles/bundle/) に
-3形式を生成し、リリースの `traffic_census_<年度>_qgis.zip` に **GeoParquet ごと同梱**している
-（スタイル本体は上記QMLの埋め込みなので色・区分は常に一致）。
-
-| ファイル | 使い方 | 得られるもの |
+| ファイル | R03 | H27 |
 |---|---|---|
-| `traffic_census_2021.qgz` | ダブルクリックで開く | 5主題図＋地理院淡色（背景）が一括。レイヤのチェックで切替 |
-| `traffic_census_2021_N_<theme>.qlr` | QGISへドラッグ&ドロップ | その主題図1つがスタイル適用済みレイヤとして追加 |
-| `traffic_census_2021_converted.qml` | parquetと同じフォルダに置く | parquet追加時にQGISが自動適用（中身=24時間交通量図） |
+| `traffic_census_<年>_converted.geojson` | 1.4GB | 4.0GB |
+| `traffic_census_<年>_converted.parquet` | 95MB | 111MB |
+| `traffic_census_<年>_converted.pmtiles` | 655MB | 521MB |
+| `jikantai/{01..47}.json`, `index.json` | 計約20MB | 計約20MB |
 
-> **前提**: `.qgz` / `.qlr` は datasource を相対パス（`./<prefix>_converted.parquet`）で持つため、
-> **GeoParquet と同じフォルダ**に置くこと。リリースのzipは同梱済みなので、丸ごと1フォルダに
-> 解凍すれば満たされる（`bundle/` から個別に取る場合は自分で並べる）。
-> GeoParquet の読み込みには GDAL の Parquet ドライバが必要（QGISの「ヘルプ→QGISについて」で確認）。
+- すべての地物に箇所別基本表の属性が結合されている（結合率 100%、[VERIFICATION.md](VERIFICATION.md)）。
+- PMTiles はズーム4〜14で、地物を間引かずに全件保持している。
+- H27 の GeoJSON・GeoParquet が R03 より大きいのは、元データで1区間が細かい線分に分かれているため（[DESIGN.md §3.3](DESIGN.md#33-成果物のサイズ差)）。
 
-プロジェクトCRSはデータと同じ（R03=EPSG:4612 / H27=EPSG:4326）。背景の地理院タイルはレイヤ側に
-EPSG:3857 を持たせ、QGISがオンザフライ変換して重ねる。
+### 新しい年度を追加する（例: R07）
 
-生成は `python configs/qgis_styles/generate_qgis_bundle.py`（詳細は同フォルダのREADME）。
+1. `configs/r07.yaml` の TODO を実データで確認して埋める（URL、タイル、キーの0埋めの要否）。
+2. `configs/mappings/r07_mappings.yaml`（コード → ラベルの辞書）を用意する。
+3. `configs/schema/r07_schema.csv`（`Name,TypeName`）を用意する。
+4. `python run.py --year r07 --step all` を実行する。
 
-### 成果物サイズが年度で異なる理由
+## ライセンスと出典
 
-出力GeoJSON/GeoParquetのサイズは年度で大きく異なる（H27 ≫ R03）。これは**元データの線分分割の細かさ**による。
-H27の元GeoJSONは LineString 優勢で1区間が多数の線分に分割されており（1区間あたり約6本、R03は約1.3本）、
-紐づけ時に同じ属性が線分ごとに複製されるためファイルが膨らむ。区間数・情報量はむしろR03の方が多い。
-詳細は [DESIGN.md 3.2](DESIGN.md) を参照。
+- ソースコード: [MIT License](LICENSE)
+- データ（入力・成果物）: 元データの利用条件に従う。データ自体は本リポジトリに含めない。
 
-> サイズに効くのは GeoJSON / GeoParquet。PMTiles は tippecanoe がズームごとに簡略化するため相対的に小さい。
+元データは国土交通省ウェブサイトの利用ルール（[公共データ利用規約 第1.0版（PDL1.0）](https://www.mlit.go.jp/link.html)、CC BY 4.0 互換）に従う。利用時は出典を表示し（例:「出典：国土交通省ウェブサイト（URL）」）、加工した場合はその旨を明示する。国が作成したかのような態様で公表してはならない。道路の形状データも同じ条件で扱えることを確認している（[DESIGN.md §7](DESIGN.md#7-形状データの利用条件)）。
 
-## 新年度の追加（例: R07）
-
-1. `configs/r07.yaml` の TODO を実データで確認して埋める（URL・タイル・0埋め要否）。
-2. `configs/mappings/r07_mappings.yaml`（コード→ラベル）を用意。
-3. `configs/schema/r07_schema.csv`（`Name,TypeName`）を用意。
-4. `python run.py --year r07 --step all` を実行。
-
-## ディレクトリ構成
-
-```
-mlit-road-traffic-census-converter/
-├── README.md                 … 本ファイル
-├── DESIGN.md                 … 設計書（§8: 時間帯別交通量表の連携検討）
-├── VERIFICATION.md           … 完全性・紐づけ検証レポート
-├── LICENSE                   … MIT（ソースコード）
-├── requirements.txt
-├── run.py                    … CLI（python run.py --year r03 --step all）
-│
-├── census_converter/         … 共通エンジン（年度非依存）
-│   ├── config.py             … 年度config読込・作業パス解決
-│   ├── download.py           … GeoJSONタイル / 箇所別基本表 / 時間帯別交通量表 のDL
-│   ├── merge_geojson.py      … 分割GeoJSON結合
-│   ├── normalize_geometry.py … LineString→MultiLineString統一
-│   ├── merge_csv.py          … 箇所別基本表CSV結合（csv/kasho/）
-│   ├── transform_csv.py      … コード→ラベル変換・型キャスト
-│   ├── join.py               … census⇔交通調査基本区間番号 で属性結合
-│   ├── export.py             … GeoParquet / PMTiles / FlatGeobuf 変換
-│   └── verify.py             … 紐づけ率・孤児タイル点検（オフライン）
-│
-├── configs/                  … 年度ごとの差分
-│   ├── h27.yaml / r03.yaml / r07.yaml
-│   ├── mappings/             … コード→ラベル辞書
-│   ├── schema/               … 年度別 項目名と型（Name,TypeName）
-│   ├── tileindex/            … tileindex_zoomlevel_12.csv / KenCodeList.csv
-│   └── qgis_styles/          … QGIS主題図QML（5種）＋generate_qml.py
-│       └── bundle/           … リリース同梱物（サイドカーQML/QLR/QGZ）＋generate_qgis_bundle.py
-│
-├── scripts/                  … 個別ダウンロードスクリプト（download.py の薄いラッパー）
-│   ├── download_geojson_tiles.py
-│   ├── download_kasho_csv.py
-│   └── download_jikantai_csv.py
-│
-└── data/                     … 入力・中間・成果物（.gitignore。詳細は data/README.md）
-    └── {r03,h27}/
-        ├── geojson_tiles/    … 【入力】分割GeoJSON
-        ├── csv/
-        │   ├── kasho/        … 【入力】箇所別基本表 kasyo{NN}.csv
-        │   └── jikantai/     … 【入力】時間帯別交通量表 zkntrf{NN}.csv
-        ├── work/             … 【中間】結合・正規化・変換の途中生成物
-        └── output/           … 【成果物】traffic_census_{YYYY}_converted.*
-
-（旧「H27… / R03… 」フォルダは旧コンバーターの保全用。.gitignore で追跡外）
-```
-
-> 時間帯別交通量表（`csv/jikantai/`）をジオメトリに紐づけ、Webマップで時間帯別グラフを表示する
-> 拡張の検討は [DESIGN.md §8](DESIGN.md) を参照。
-
-## ライセンス
-
-- **本リポジトリのソースコード**: [MIT License](LICENSE)
-- **入力・成果物データ**: 元データ（道路交通センサス）のライセンスに従う（下記）。データは本リポジトリに含めない。
-
-## データ源・ライセンス
-
-- 令和3年度: 箇所別基本表 <https://www.mlit.go.jp/road/census/r3/index.html> /
-  可視化ツール <https://www.mlit.go.jp/road/ir/ir-data/census_visualizationR3/index.html>
-- 平成27年度: 可視化ツール <https://www.mlit.go.jp/road/ir/ir-data/census_visualization2/index.html>
-- 元データのライセンス: 国土交通省ウェブサイトの利用ルール ＝ **公共データ利用規約（第1.0版・PDL1.0）**（CC BY 4.0 互換）
-  <https://www.mlit.go.jp/link.html>。利用時は **出典表示**（例:「出典：国土交通省ウェブサイト（URL）」）と、
-  加工した場合は **加工した旨の明示** が必要（国が作成したかのような態様での公表は不可）。
-- 関連: <https://github.com/shiwaku/road-traffic-census-map-2021> /
-  <https://github.com/shiwaku/road-traffic-census-map-2015>
+- 令和3年度: [箇所別基本表](https://www.mlit.go.jp/road/census/r3/index.html) / [可視化ツール](https://www.mlit.go.jp/road/ir/ir-data/census_visualizationR3/index.html)
+- 平成27年度: [可視化ツール](https://www.mlit.go.jp/road/ir/ir-data/census_visualization2/index.html)
+- 関連リポジトリ: [road-traffic-census-map-2021](https://github.com/shiwaku/road-traffic-census-map-2021) / [road-traffic-census-map-2015](https://github.com/shiwaku/road-traffic-census-map-2015)
 
 ## 免責
 
-- 本リポジトリのコード及び生成物は現状有姿（AS IS）で提供され、正確性・完全性・特定目的への
-  適合性を保証しません。
-- 本ツール及び生成データの利用により生じたいかなる損害についても、本リポジトリの作成者及び
-  コントリビューターは一切の責任を負いません。
-- 元データの利用条件（PDL1.0 の出典表示・加工明示）の遵守は、
-  利用者ご自身の責任で確認・対応してください。
+本リポジトリのコードと生成物は現状有姿（AS IS）で提供し、正確性・完全性・特定目的への適合性を保証しない。利用により生じた損害について、作成者とコントリビューターは責任を負わない。元データの利用条件（出典表示・加工の明示）は、利用者自身の責任で確認・対応すること。

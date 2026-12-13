@@ -1,72 +1,58 @@
-# scripts/ — 個別ダウンロード / リリース補助スクリプト
+# scripts
 
-- [個別ダウンロード](#個別ダウンロード) … 入力データを種別ごとに取り直す
-- [リリース資産の組み立て](#リリース資産の組み立て) … 配布アセットと `SHA256SUMS.txt` を用意する
+本体のパイプライン（`run.py`）とは別に、単独で使うスクリプト。
 
----
+| スクリプト | 用途 | 使う人 |
+|---|---|---|
+| `download_geojson_tiles.py` | GeoJSON タイルだけを取得する | 入力データを取り直したい人 |
+| `download_kasho_csv.py` | 箇所別基本表だけを取得する | 同上 |
+| `download_jikantai_csv.py` | 時間帯別交通量表だけを取得する | 同上 |
+| `build_release_assets.py` | GitHub Releases に載せるファイル一式を作る | リリースする人 |
 
 ## 個別ダウンロード
 
-道路交通センサスの入力データを**種別ごとに単体で取得**するためのスクリプト群。
-ダウンロードのロジックは `census_converter/download.py` に一本化しており、
-ここの各スクリプトはそれを呼ぶだけの薄いラッパー（実装の重複なし）。
-
-通常は年度パイプラインでまとめて取得すれば足りる：
+通常は `python run.py --year r03 --step download` で3種類をまとめて取得すれば足りる。特定の種類だけ取り直したいときに、これらのスクリプトを使う。中身は `census_converter/download.py` を呼ぶだけで、処理は同じ。
 
 ```bash
-python run.py --year r03 --step download   # 3種すべてを取得
-```
-
-特定の種別だけ取り直したいときに個別スクリプトを使う。
-
-| スクリプト | 取得対象 | 保存先 | 元データ（例: R03） |
-|---|---|---|---|
-| `download_geojson_tiles.py` | 分割GeoJSONタイル | `data/{year}/geojson_tiles/` | `census_visualizationR3/{道路種別}/{z}/{x}/{y}.geojson` |
-| `download_kasho_csv.py` | 箇所別基本表 | `data/{year}/csv/kasho/` | `road/census/r3/data/csv/kasyo{NN}.csv` |
-| `download_jikantai_csv.py` | 時間帯別交通量表 | `data/{year}/csv/jikantai/` | `road/census/r3/data/csv/zkntrf{NN}.csv` |
-
-## 使い方
-
-```bash
+python scripts/download_geojson_tiles.py --year r03
 python scripts/download_kasho_csv.py     --year r03
 python scripts/download_jikantai_csv.py  --year h27
-python scripts/download_geojson_tiles.py --year r03
 
-# 既存ファイルも再取得（既定は既存かつ非空をスキップ）
-python scripts/download_kasho_csv.py --year r03 --force
+python scripts/download_kasho_csv.py --year r03 --force   # 取得済みのファイルも取り直す
 ```
 
-- `--year`: `r03`（令和3年度）/ `h27`（平成27年度）。config は `configs/{year}.yaml` を参照。
-- 時間帯別交通量表は `configs/{year}.yaml` の `jikantai_csv_url_template` が未設定なら取得しない。
-- 時間帯別交通量表の位置づけ・ジオメトリ紐づけ設計は [../DESIGN.md](../DESIGN.md) §8 を参照。
+| スクリプト | 保存先 | 取得元（R03 の例） |
+|---|---|---|
+| `download_geojson_tiles.py` | `data/{year}/geojson_tiles/` | `census_visualizationR3/{道路種別}/{z}/{x}/{y}.geojson` |
+| `download_kasho_csv.py` | `data/{year}/csv/kasho/` | `road/census/r3/data/csv/kasyo{NN}.csv` |
+| `download_jikantai_csv.py` | `data/{year}/csv/jikantai/` | `road/census/r3/data/csv/zkntrf{NN}.csv` |
 
----
+- `--year` には `r03` または `h27` を指定する。URL などは `configs/{year}.yaml` から読む。
+- 既定では、取得済みで空でないファイルは飛ばす。`--force` を付けるとすべて取り直す。
+- `download_jikantai_csv.py` は、config の `jikantai_csv_url_template` が空ならエラーで止まる。
 
-## リリース資産の組み立て
+## リリース資産の作成
 
-`build_release_assets.py` は GitHub Releases 用のアセット一式と `SHA256SUMS.txt` をまとめて用意する。
-`run.py --step all` で `data/{r03,h27}/output/` が揃っている状態で実行する。
+`build_release_assets.py` は、GitHub Releases に載せるファイル一式と `SHA256SUMS.txt` を作る。先に両年度で `python run.py --year <year> --step all --formats parquet,pmtiles` を実行し、`data/{r03,h27}/output/` に parquet・pmtiles・時間帯別 JSON がそろっている必要がある。
 
 ```bash
-python scripts/build_release_assets.py                          # dist/release/ に出力
-python scripts/build_release_assets.py --dest /tmp/dist --tag data-v2
+python scripts/build_release_assets.py                              # dist/release/ に出力
+python scripts/build_release_assets.py --dest <出力先> --tag data-v2  # 出力先と表示するタグを指定
 ```
 
-| アセット | 扱い |
-|---|---|
-| `<prefix>_qgis.zip` | **生成**（`generate_qgis_bundle.pack` を呼ぶ。GeoParquet同梱） |
-| `<prefix>_jikantai.tar.gz` | **生成**（展開後 `jikantai/<year>/{01..47,index}.json`） |
-| `<prefix>_converted.parquet` / `.pmtiles` | 置いてある場所のまま参照（数百MB〜なのでコピーしない） |
-| `<prefix>_converted.qml` | `configs/qgis_styles/bundle/` から参照 |
-| `SHA256SUMS.txt` | **生成**（上記10アセット全件） |
+年度ごとに次の5ファイル（両年度で10ファイル）と `SHA256SUMS.txt` を扱う。
 
-最後に `gh release upload <tag> --clobber ...` のコマンドを表示するので、内容を確認してから実行する
-（スクリプト自身はアップロードしない）。
+| ファイル | 扱い |
+|---|---|
+| `<prefix>_qgis.zip` | 作る（GeoParquet 同梱。[QGIS スタイル](../configs/qgis_styles/README.md)を参照） |
+| `<prefix>_jikantai.tar.gz` | 作る（展開すると `jikantai/<year>/{01..47,index}.json`） |
+| `<prefix>_converted.parquet` / `.pmtiles` | 数百MBあるのでコピーせず、`data/<year>/output/` のものを参照する |
+| `<prefix>_converted.qml` | `configs/qgis_styles/bundle/` のものを参照する |
+| `SHA256SUMS.txt` | 作る（上記10ファイル分） |
+
+最後に `gh release upload <tag> --clobber ...` のコマンドを表示する。スクリプト自身はアップロードしないので、内容を確認してから実行する。
 
 > [!IMPORTANT]
-> `SHA256SUMS.txt` は**全アセットを一括アップロードする前提**で全件を書く。一部だけ差し替える運用では
-> 公開中の他アセットのハッシュと食い違うため、その場合は公開中の `SHA256SUMS.txt` の該当行だけを直す。
+> `SHA256SUMS.txt` は全ファイルをまとめてアップロードする前提で、10ファイルすべての値を書く。一部のファイルだけ差し替える場合は、公開中の `SHA256SUMS.txt` の該当行だけを直す。
 
-zip は `ZIP_EPOCH`、tar.gz は mtime/uid/gid・gzipヘッダを固定しているので、同じ入力からは毎回同じ
-ハッシュになる（再実行で確認済み）。ただし **`data-v1` で公開中の `*_jikantai.tar.gz` は本スクリプト
-導入前に手作業で作ったもので、収録48ファイルはバイト一致するがアーカイブのバイト列は一致しない。**
+zip と tar.gz はタイムスタンプなどを固定しているので、同じ入力からは毎回同じハッシュになる。ただし `data-v1` で公開中の `*_jikantai.tar.gz` は、このスクリプトを作る前に手作業で作ったものである。中の48ファイルは同じだが、アーカイブとしてのバイト列（ハッシュ）は一致しない。
